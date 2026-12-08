@@ -20,6 +20,7 @@ python -u reconstruct_ji.py --data "$DATA" --out out_fourier_l0 \
 ```
 
 - `--baseline-volume /path/to/volume_iter_030.npy` 可将相同 bin、原始中心网格和几何下的 CGLS 或 FISTA+TV 体积重采样到同一 ROI，随 `--preview` 一起生成同灰度窗对照图。命令行只能核对形状，输入的几何和角度设置要与本次一致。
+- `--preview --xy-z-mm 1.15` 将上排 XY 图切到最接近 z = +1.15 mm 的体素层，实际层位记在 `run.json` 的 `preview_xy_z_mm`。例如，传入 CGLS 体积并加 `--baseline-label "CGLS (30 iterations)"`，会按 Re-FDK、Fourier-L₀、CGLS 的顺序出图。下排仍切在 y = 0 mm。
 - 修改 `--k` 时使用不同输出目录。0.02 是论文实验起点，不是已为 Keyboard 标定的数值。默认迭代上限 500；连续 3 轮相对 L1 变化小于 0.5% 即停。
 - 若想比较论文所述的末尾全局 TV，可另跑并指定 `--tv-weight` 的正值。正文未给出可直接迁移的终处理权重，默认关闭。终处理另存，不会替换频域约束后的结果。
 
@@ -41,7 +42,7 @@ python -u reconstruct_ji.py --data "$DATA" --out out_fourier_l0 \
 参考 Ji 等，DOI `10.1016/j.optlaseng.2025.109590`，第 2 节、算法 1–3 和附录 B。
 
 - **Re-FDK：** 按图 6 和公式 (20)–(25) 的共线关系，用正交的水平径向/切向坐标构造中平面虚拟探测器。用切向坐标决定源角修正，交实际带偏移的探测器后，做角度周期的三线性插值。公式 (20) 的符号与后文图示、公式 (27) 的横纵用法不完全一致，所以这里使用显式射线交点，不逐字照抄两个符号。应用 (27) 的斜率权重、附录 B 的切向 ramp，以及 (28)–(29) 的距离平方权重。距离使用产生该虚拟样本的实际源角。以 Re-FDK 作为迭代初值，这是一项明确实现选择。
-- **V0：** 对 (16) 的外包络取中心圆形 ROI 的特例。对绕轴的圆，代码把满足 `(H + 2*plate_thickness) * |kz| <= (R - radius) * hypot(kx, ky)` 的区域作为 V0，H、R 为源高和轨迹半径。代码用方形 ROI 的外接圆给出保守半径。保留 DC；不把部分覆盖区域设为固定频率。
+- **V0：** 对 (16) 的外包络取中心圆形 ROI 的特例。对绕轴的圆，代码把满足 `(H + plate_thickness/2) * |kz| <= (R - radius) * hypot(kx, ky)` 的区域作为 V0，H、R 为源高和轨迹半径。代码用方形 ROI 的外接圆给出保守半径。保留 DC；不把部分覆盖区域设为固定频率。
 - **Fourier-L₀：** 对 XY 切片做 Xu 型 L₀ 梯度正则化；三维 FFT 后只覆盖 V0，再做逆变换。全局 TV 是独立的最后步骤，不等同于基线的 FISTA+TV。
 
 ## 本次验证

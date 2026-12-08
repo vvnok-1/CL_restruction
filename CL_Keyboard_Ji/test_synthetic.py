@@ -95,6 +95,7 @@ class Pipeline(unittest.TestCase):
         np.testing.assert_allclose(ff,constant,atol=1e-6)
 
     def test_entry_point_from_tiffs(self):
+        import json
         import os
         import subprocess
         import sys
@@ -117,15 +118,21 @@ class Pipeline(unittest.TestCase):
                 f"[Detector]\nPixelsizeX={g.du/2}\nPixelsizeY={g.dv/2}\n")
             for i,frame in enumerate(frames,1):
                 Image.fromarray(frame.repeat(2,axis=0).repeat(2,axis=1)).save(d/f"20250612_keyboard_{i:05d}.tif")
+            voxel = g.du * g.sod / g.sdd
+            baseline_shape = (int(np.ceil(12 / voxel)),) + (int(np.ceil(50 / voxel)),) * 2
+            baseline = d/"cgls.npy"
+            np.save(baseline, np.zeros(baseline_shape, dtype=np.float32))
             cp=subprocess.run([sys.executable,str(Path(__file__).with_name("reconstruct_ji.py")),
                                "--data",str(d),"--out",str(out),"--bin","2","--roi-mm","12",
                                "--depth-mm","6","--voxel-mm","0.8","--iterations","4",
-                               "--tv-weight","0.01","--preview"],
+                               "--tv-weight","0.01","--preview","--xy-z-mm","0.9",
+                               "--baseline-volume",str(baseline),"--baseline-label","CGLS"],
                               capture_output=True,text=True,env={**os.environ,"MPLCONFIGDIR":str(d)})
             self.assertEqual(cp.returncode,0,cp.stdout+cp.stderr)
-            for name in ("refdk","fourier_l0","fourier_l0_tv","v0_rfft"):
+            for name in ("refdk","fourier_l0","fourier_l0_tv","v0_rfft","baseline_roi"):
                 self.assertTrue(np.isfinite(np.load(out/(name+".npy"))).all())
-            self.assertTrue((out/"run.json").exists())
+            run = json.loads((out/"run.json").read_text(encoding="utf-8"))
+            self.assertAlmostEqual(run["preview_xy_z_mm"], 0.8)
             self.assertTrue((out/"comparison.png").stat().st_size>1000)
 
 

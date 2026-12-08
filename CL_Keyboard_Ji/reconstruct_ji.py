@@ -290,21 +290,23 @@ def samples(length, voxel):
     return voxel*np.arange(-(n//2),n//2+1,dtype=np.float64)
 
 
-def preview(path, voxel, items):
+def preview(path, voxel, items, xy_index):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(2,len(items),figsize=(4*len(items),6),squeeze=False,
                             layout="constrained")
+    xy_z = (xy_index - (items[0][1].shape[0] - 1) / 2) * voxel
     for row in range(2):
-        images=[v[v.shape[0]//2] if row==0 else v[:,v.shape[1]//2] for _,v in items]
-        low,high=np.percentile(images[0],[1,99])
+        images = [v[xy_index] if row == 0 else v[:,v.shape[1]//2] for _, v in items]
+        low, high = np.percentile(np.stack(images), [1, 99.5])
+        section = f"XY, z = {xy_z:+.2f} mm" if row == 0 else "XZ, y = 0.00 mm"
         for ax,img,(label,_) in zip(axes[row],images,items):
             h,w=img.shape
             ax.imshow(img,cmap="gray",origin="lower",extent=(-w*voxel/2,w*voxel/2,
                       -h*voxel/2,h*voxel/2),vmin=low,vmax=high)
-            ax.set_title(f"{label}: {'XY' if row==0 else 'XZ'}")
+            ax.set_title(f"{label} | {section}")
             ax.set_xlabel("x (mm)")
             ax.set_ylabel("y (mm)" if row==0 else "z (mm)")
     fig.savefig(path,dpi=140)
@@ -342,7 +344,9 @@ def cli():
     p.add_argument("--kappa",type=float,default=5.)
     p.add_argument("--tv-weight",type=float,default=0.,help="可选末尾全局TV，权重需针对数据调试")
     p.add_argument("--preview",action="store_true",help="生成同窗宽窗位的 XY/XZ 图")
+    p.add_argument("--xy-z-mm", type=float, default=0.0, help="XY 预览切层的 z 坐标，单位 mm")
     p.add_argument("--baseline-volume",type=Path,help="可选：比较原基线同 bin 的体积")
+    p.add_argument("--baseline-label", default="Baseline ROI", help="对比图中的基线方法名称")
     p.add_argument("--refdk-only",action="store_true")
     p.add_argument("--allow-incomplete",action="store_true",help="仅供实验：允许ROI存在面板漏覆盖")
     a=p.parse_args()
@@ -352,6 +356,8 @@ def cli():
         not np.isfinite(a.kappa) or a.kappa<=1 or a.iterations<1 or a.repeats<1 or
         not np.isfinite(a.tv_weight) or a.tv_weight<0 or a.k>=5e4 or a.plate_mm>a.depth_mm):
         p.error("输入参数无效；重建深度应涵盖板厚")
+    if not np.isfinite(a.xy_z_mm):
+        p.error("--xy-z-mm 必须是有限数值")
     return a
 
 
@@ -367,6 +373,9 @@ def main():
     voxel=g.du*g.sod/g.sdd if a.voxel_mm is None else a.voxel_mm
     delta=voxel if a.virtual_step_mm is None else a.virtual_step_mm
     xy,z=samples(a.roi_mm,voxel),samples(a.depth_mm,voxel)
+    xy_index = int(np.argmin(np.abs(z - a.xy_z_mm)))
+    if abs(z[xy_index] - a.xy_z_mm) > voxel / 2:
+        raise ValueError("--xy-z-mm 超出重建体的 z 范围")
     a.out.mkdir(parents=True,exist_ok=False)
     ref,miss=refdk(g,data,(xy,xy,z),delta)
     del data
@@ -375,6 +384,8 @@ def main():
          "virtual_step_mm":delta,"roi_box_mm":a.roi_mm,"roi_depth_mm":a.depth_mm,
          "plate_thickness_mm":a.plate_mm,"k":a.k,"roi_panel_margin_pixels":margin if np.isfinite(margin) else None,
          "rebinned_sample_oob_fraction":miss}
+    if a.preview:
+        rec["preview_xy_z_mm"] = float(z[xy_index])
     def save_meta():
         (a.out/"run.json").write_text(json.dumps(rec,indent=2,allow_nan=False),encoding="utf-8")
     save_meta()
@@ -382,13 +393,14 @@ def main():
     if miss>0 and not a.allow_incomplete:
         raise ValueError("虚拟重采样的覆盖不足：保留 Re-FDK 诊断，未运行 Fourier-L0")
     items=[("Re-FDK",ref)]
+    baseline = []
     if a.baseline_volume:
         base=baseline_roi(a.baseline_volume,g,xy,z)
         np.save(a.out/"baseline_roi.npy",base)
-        items.append(("Baseline ROI",base))
+        baseline.append((a.baseline_label, base))
     if a.refdk_only:
         if a.preview:
-            preview(a.out/"comparison.png",voxel,items)
+            preview(a.out/"comparison.png",voxel,items + baseline,xy_index)
         return
     # The disk circumscribes the square ROI used by the calculation.
     mask=mask_v0(ref.shape,voxel,g,a.roi_mm/np.sqrt(2),a.plate_mm)
@@ -401,11 +413,11 @@ def main():
     rec.update(v0_rfft_fraction=float(mask.mean()),relative_l1_changes=history,
                tv_weight=a.tv_weight)
     save_meta()
-    items.append(("Fourier-L0",vol))
+    items.append((f"Fourier-L0 ({len(history)} iterations)",vol))
     if tv is not None:
         items.append(("Final TV",tv))
     if a.preview:
-        preview(a.out/"comparison.png",voxel,items)
+        preview(a.out/"comparison.png",voxel,items + baseline,xy_index)
 
 
 if __name__=="__main__":
