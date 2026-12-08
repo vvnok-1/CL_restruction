@@ -200,7 +200,7 @@ def mask_v0(shape, voxel, g, radius, thickness):
     kz,ky,kx = (fft.fftfreq(shape[0],voxel)[:,None,None],
                 fft.fftfreq(shape[1],voxel)[None,:,None],
                 fft.rfftfreq(shape[2],voxel)[None,None,:])
-    mask = (g.H+2*thickness)*np.abs(kz) <= (g.R-radius)*np.hypot(ky,kx)
+    mask = (g.H+thickness/2)*np.abs(kz) <= (g.R-radius)*np.hypot(ky,kx)
     mask[0,0,0]=True
     return mask
 
