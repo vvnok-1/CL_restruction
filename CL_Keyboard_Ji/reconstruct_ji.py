@@ -4,6 +4,7 @@ import configparser
 import json
 from dataclasses import dataclass, asdict
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 from scipy import fft, ndimage
@@ -348,6 +349,9 @@ def cli():
     p.add_argument("--baseline-volume",type=Path,help="可选：比较原基线同 bin 的体积")
     p.add_argument("--baseline-label", default="Baseline ROI", help="对比图中的基线方法名称")
     p.add_argument("--refdk-only",action="store_true")
+    p.add_argument("--compare-sart", action="store_true", help="追加同网格的 CPU SART-L0 对照")
+    p.add_argument("--sart-relaxation", type=float, default=0.2)
+    p.add_argument("--sart-exterior", type=Path, help="可选，同网格 CGLS 体积用于估计 ROI 外贡献")
     p.add_argument("--allow-incomplete",action="store_true",help="仅供实验：允许ROI存在面板漏覆盖")
     a=p.parse_args()
     choices=[a.roi_mm,a.depth_mm,a.plate_mm,a.k]
@@ -358,6 +362,10 @@ def cli():
         p.error("输入参数无效；重建深度应涵盖板厚")
     if not np.isfinite(a.xy_z_mm):
         p.error("--xy-z-mm 必须是有限数值")
+    if a.compare_sart and (a.refdk_only or not 0 < a.sart_relaxation <= 1 or a.tv_weight):
+        p.error("SART-L0 对照要求 0 < 松弛因子 <= 1，且不使用末尾 TV 或 --refdk-only")
+    if a.sart_exterior and not a.compare_sart:
+        p.error("--sart-exterior 需要 --compare-sart")
     return a
 
 
@@ -365,7 +373,9 @@ def main():
     a=cli()
     if a.out.exists():
         raise FileExistsError(a.out)
+    start = perf_counter()
     g,data=read_keyboard(a)
+    load_seconds = perf_counter() - start
     margin=coverage(g,a.roi_mm,a.depth_mm)
     print(f"All-view physical ROI margin: {margin:.3f} binned pixels",flush=True)
     if margin<1 and not a.allow_incomplete:
@@ -377,8 +387,11 @@ def main():
     if abs(z[xy_index] - a.xy_z_mm) > voxel / 2:
         raise ValueError("--xy-z-mm 超出重建体的 z 范围")
     a.out.mkdir(parents=True,exist_ok=False)
+    start = perf_counter()
     ref,miss=refdk(g,data,(xy,xy,z),delta)
-    del data
+    refdk_seconds = perf_counter() - start
+    if not a.compare_sart:
+        del data
     np.save(a.out/"refdk.npy",ref)
     rec={"geometry":asdict(g),"shape_zyx":list(ref.shape),"voxel_mm":voxel,
          "virtual_step_mm":delta,"roi_box_mm":a.roi_mm,"roi_depth_mm":a.depth_mm,
@@ -386,6 +399,7 @@ def main():
          "rebinned_sample_oob_fraction":miss}
     if a.preview:
         rec["preview_xy_z_mm"] = float(z[xy_index])
+    rec["timing_seconds"] = {"load": load_seconds, "refdk": refdk_seconds}
     def save_meta():
         (a.out/"run.json").write_text(json.dumps(rec,indent=2,allow_nan=False),encoding="utf-8")
     save_meta()
@@ -403,10 +417,14 @@ def main():
             preview(a.out/"comparison.png",voxel,items + baseline,xy_index)
         return
     # The disk circumscribes the square ROI used by the calculation.
+    start = perf_counter()
     mask=mask_v0(ref.shape,voxel,g,a.roi_mm/np.sqrt(2),a.plate_mm)
+    rec["timing_seconds"]["fourier_mask"] = perf_counter() - start
     np.save(a.out/"v0_rfft.npy",mask)
+    start = perf_counter()
     vol,tv,history=fourier_l0(ref,mask,a.k,a.iterations,repeats=a.repeats,
                               kappa=a.kappa,tv_weight=a.tv_weight)
+    rec["timing_seconds"]["fourier_iteration_total"] = perf_counter() - start
     np.save(a.out/"fourier_l0.npy",vol)
     if tv is not None:
         np.save(a.out/"fourier_l0_tv.npy",tv)
@@ -416,6 +434,22 @@ def main():
     items.append((f"Fourier-L0 ({len(history)} iterations)",vol))
     if tv is not None:
         items.append(("Final TV",tv))
+    if a.compare_sart:
+        from sart_l0 import exterior_volume, prepare_sart, sart_l0
+
+        start = perf_counter()
+        outside = exterior_volume(a.sart_exterior, g, ref.shape, voxel) if a.sart_exterior else None
+        views = prepare_sart(g, data, ref.shape, voxel, outside)
+        rec["timing_seconds"]["sart_setup"] = perf_counter() - start
+        del data, outside
+        sart, sart_history, round_times = sart_l0(ref, views, a.k, a.iterations,
+                                                   a.repeats, a.kappa, a.sart_relaxation)
+        np.save(a.out/"sart_l0.npy", sart)
+        rec["timing_seconds"]["sart_rounds"] = round_times
+        rec["sart"] = {"relaxation": a.sart_relaxation, "exterior": str(a.sart_exterior) if a.sart_exterior else None,
+                       "relative_l1_changes": sart_history, "voxel_update": "one update per projection per sweep"}
+        save_meta()
+        items.append((f"SART-L0 ({len(sart_history)} sweeps)", sart))
     if a.preview:
         preview(a.out/"comparison.png",voxel,items + baseline,xy_index)
 

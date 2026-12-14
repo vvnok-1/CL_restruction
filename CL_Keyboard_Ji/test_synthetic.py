@@ -135,6 +135,47 @@ class Pipeline(unittest.TestCase):
             self.assertAlmostEqual(run["preview_xy_z_mm"], 0.8)
             self.assertTrue((out/"comparison.png").stat().st_size>1000)
 
+    def test_sart_ray_lengths_and_exterior(self):
+        try:
+            from sart_l0 import trace_view
+        except ModuleNotFoundError as exc:
+            if exc.name == "numba":
+                self.skipTest("CPU SART needs numba")
+            raise
+        shape = np.array([3, 3, 3])
+        outer_shape = np.array([5, 5, 5])
+        exterior = np.ones((5, 5, 5), np.float32)
+        exterior[1:4, 1:4, 1:4] = 0
+        source = np.array([-10., 0., 0.])
+        rays = np.array([[1., 0., 0.], [0., 1., 0.]])
+        indices, lengths, rows, background = trace_view(
+            source, rays, shape, 1., exterior.ravel(), outer_shape)
+        np.testing.assert_array_equal(indices, [12, 13, 14])
+        np.testing.assert_allclose(lengths, [1, 1, 1])
+        np.testing.assert_array_equal(rows, [0, 3, 3])
+        np.testing.assert_allclose(background, [2, 0])
+
+    def test_sart_reduces_projection_error(self):
+        try:
+            from sart_l0 import prepare_sart, sart_l0
+        except ModuleNotFoundError as exc:
+            if exc.name == "numba":
+                self.skipTest("CPU SART needs numba")
+            raise
+        g = replace(self.g, n=4, nu=14, nv=14, col_offset=0, row_up_offset=0)
+        shape = (5, 7, 7)
+        views = prepare_sart(g, np.zeros((g.n, g.nv, g.nu), np.float32), shape, 1.)
+        truth = np.full(shape, .5, np.float32)
+        for matrix, _, target, _, _ in views:
+            target[:] = matrix @ truth.ravel()
+        start = np.zeros(shape, np.float32)
+        result, history, times = sart_l0(start, views, .0025, 2, 2, 5., .5)
+        self.assertEqual(len(history), 2)
+        self.assertEqual(len(times), 2)
+        for matrix, _, target, _, _ in views:
+            self.assertLess(np.linalg.norm(matrix @ result.ravel() - target),
+                            np.linalg.norm(target) / 2)
+
 
 if __name__=="__main__":
     unittest.main()

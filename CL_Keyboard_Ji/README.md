@@ -45,6 +45,14 @@ python -u reconstruct_ji.py --data "$DATA" --out out_fourier_l0 \
 - **V0：** 对 (16) 的外包络取中心圆形 ROI 的特例。对绕轴的圆，代码把满足 `(H + plate_thickness/2) * |kz| <= (R - radius) * hypot(kx, ky)` 的区域作为 V0，H、R 为源高和轨迹半径。代码用方形 ROI 的外接圆给出保守半径。保留 DC；不把部分覆盖区域设为固定频率。
 - **Fourier-L₀：** 对 XY 切片做 Xu 型 L₀ 梯度正则化；三维 FFT 后只覆盖 V0，再做逆变换。全局 TV 是独立的最后步骤，不等同于基线的 FISTA+TV。
 
-## 本次验证
+## SART-L₀ 对照
 
-`python -m unittest -v test_synthetic`：解析球体锥束投影、偏移和角度反向、频谱回填与早停、PCA/TIFF 到 NPY/PNG 的整条命令行链路均通过。两颗非对称球的估计质心与真值在本仿体中各差不到 0.03 mm；其灰度峰值未恢复到输入值，因此不以质心验证代替强度标定。**未在真实 Keyboard 投影或原服务器 GPU 上验证，也不是作者官方代码。** CGLS / FISTA+TV 仍使用 `reconstruct_keyboard_baseline.py`（需要原 CIL/ASTRA 环境）。
+CPU 对照另外需要 `numba`。在原重建命令上加 `--compare-sart`，两种方法会使用同一个 Re-FDK 初值和相同的逐层 L₀ 设置。SART 每个角度完成一次带行、列归一化的更新，扫完所有视角后做一次 L₀。默认松弛因子为 0.2，可通过 `--sart-relaxation` 指定。
+
+在截断键盘数据上，可加 `--sart-exterior /path/to/cgls_volume.npy`。该体积须来自相同 bin、几何和中心网格。程序将其中 ROI 置零，只用其外部体素估计穿过 ROI 射线的外围投影贡献。此条件对照依赖已有 CGLS 结果，不能当成从零开始重建整板的基准。
+
+`sart_l0.npy` 保存重建体。`run.json` 分别记录读取、公共 Re-FDK、Fourier 掩膜及迭代、SART 投影器准备及每轮用时。投影器准备含首次 JIT 编译及可选的外围投影，生成已有 CGLS 体积的时间需另计。加 `--preview --xy-z-mm 1.15` 可看同窗 XY/XZ 对比。稀疏投影矩阵按角度缓存，大 ROI 的内存占用随射线数增加。
+
+## 验证
+
+`python -m unittest -v test_synthetic` 检查解析球体锥束投影、偏移和角度反向、频谱回填与早停、PCA/TIFF 到 NPY/PNG 的命令行流程，以及 SART 射线长度、外围贡献和投影残差。CGLS / FISTA+TV 使用 `reconstruct_keyboard_baseline.py`（需要 CIL/ASTRA）。
